@@ -47,3 +47,8 @@ Aplikacja porównuje numer wersji i pobiera nowszy APK.
 5. Run.
 
 Jeśli Android Studio nie ma lokalnie Gradle 9.5.0, pozwól IDE pobrać dystrybucję Gradle.
+
+
+## Prywatny kanał TEST
+
+Aplikacja obsługuje prywatne buildy testowe publikowane w Firebase Storage. Konfiguracja, reguły Firestore/Storage, wymagane sekrety GitHub oraz dodawanie testerów są opisane w [BETA_CHANNEL_SETUP.md](BETA_CHANNEL_SETUP.md).
