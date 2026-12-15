@@ -1,16 +1,33 @@
 name: Android Release
 
 on:
-  workflow_dispatch:
   push:
+    branches:
+      - test
+      - 'test/**'
+      - 'feature/**'
     tags:
-      - 'v*' # Uruchamia się po wypchnięciu taga np. v1.0.4
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Kanał kompilacji
+        type: choice
+        required: true
+        default: test
+        options:
+          - test
+          - public
+
+permissions:
+  contents: write
+
+env:
+  APP_BUILD_CHANNEL: \${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'public')) && 'public' || 'test' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
       - name: Checkout code
@@ -26,41 +43,107 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Restore google-services.json
+      - name: Restore google-services.json and read Firebase bucket
+        id: firebase-config
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: \${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > google_services_base64.txt
-          base64 --decode google_services_base64.txt > app/google-services.json
+          if [[ -z "$GOOGLE_SERVICES_JSON_BASE64" ]]; then
+            echo "::error::Missing GOOGLE_SERVICES_JSON repository secret."
+            exit 1
+          fi
 
-      - name: Build with Gradle
-        run: ./gradlew assembleRelease
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          test -s app/google-services.json
+
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          with open("app/google-services.json", encoding="utf-8") as file:
+              config = json.load(file)
+          project = config.get("project_info", {}).get("project_id", "")
+          bucket = config.get("project_info", {}).get("storage_bucket", "")
+          if not project:
+              raise SystemExit("Missing project_info.project_id in google-services.json")
+          if not bucket:
+              raise SystemExit("Firebase Storage bucket is missing. Enable Firebase Storage and create its bucket.")
+          print(f"project_id={project}")
+          print(f"storage_bucket={bucket}")
+          PY
+
+      - name: Build Release APK
+        env:
+          APP_BUILD_CHANNEL: \${{ env.APP_BUILD_CHANNEL }}
+        run: ./gradlew clean assembleRelease
 
       - name: Sign APK
         uses: r0adkll/sign-android-release@v1
         id: sign_app
         with:
           releaseDirectory: app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD }}
+          signingKeyBase64: \${{ secrets.SIGNING_KEY }}
+          alias: \${{ secrets.ALIAS }}
+          keyStorePassword: \${{ secrets.KEY_STORE_PASSWORD }}
+          keyPassword: \${{ secrets.KEY_PASSWORD }}
         env:
           BUILD_TOOLS_VERSION: "35.0.0"
 
-      # Ręczne uruchomienie na branchu nie ma taga, więc APK zapisujemy jako artifact.
-      - name: Upload APK artifact (manual run)
-        if: github.ref_type != 'tag'
+      - name: Upload manual PUBLIC APK artifact
+        if: env.APP_BUILD_CHANNEL == 'public' && github.ref_type != 'tag'
         uses: actions/upload-artifact@v4
         with:
-          name: Wydatki-APK
-          path: ${{ steps.sign_app.outputs.signedReleaseFile }}
+          name: Wydatki-PUBLIC
+          path: \${{ steps.sign_app.outputs.signedReleaseFile }}
           if-no-files-found: error
           retention-days: 14
 
-      # Release tworzony jest tylko wtedy, gdy workflow uruchomiono przez tag v*.
-      - name: Create Release
-        if: github.ref_type == 'tag'
+      - name: Check Firebase upload credentials
+        if: env.APP_BUILD_CHANNEL == 'test'
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: \${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [[ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]]; then
+            echo "::error::Missing FIREBASE_SERVICE_ACCOUNT_JSON repository secret. TEST APK cannot be uploaded."
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud for private TEST delivery
+        if: env.APP_BUILD_CHANNEL == 'test'
+        uses: google-github-actions/auth@v3
+        with:
+          credentials_json: \${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
+      - name: Set up Google Cloud SDK
+        if: env.APP_BUILD_CHANNEL == 'test'
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: \${{ steps.firebase-config.outputs.project_id }}
+
+      - name: Upload private TEST APK to Firebase Storage
+        if: env.APP_BUILD_CHANNEL == 'test'
+        shell: bash
+        env:
+          STORAGE_BUCKET: \${{ steps.firebase-config.outputs.storage_bucket }}
+        run: |
+          APK_PATH="\${{ steps.sign_app.outputs.signedReleaseFile }}"
+          test -s "$APK_PATH"
+
+          VERSION_CODE="$((1000 + GITHUB_RUN_NUMBER))"
+          VERSION_NAME="TEST-$GITHUB_RUN_NUMBER"
+          printf '{"versionCode":%s,"versionName":"%s"}\n' "$VERSION_CODE" "$VERSION_NAME" > beta-release.json
+
+          gcloud storage cp --cache-control=no-store "$APK_PATH" "gs://$STORAGE_BUCKET/beta/releases/latest.apk"
+          gcloud storage cp --cache-control=no-store beta-release.json "gs://$STORAGE_BUCKET/beta/releases/latest.json"
+
+      - name: Publish PUBLIC GitHub Release
+        if: env.APP_BUILD_CHANNEL == 'public' && github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.sign_app.outputs.signedReleaseFile }}
+          tag_name: \${{ github.ref_name }}
+          name: Wydatki \${{ github.ref_name }}
+          prerelease: false
+          make_latest: true
+          files: \${{ steps.sign_app.outputs.signedReleaseFile }}
+          generate_release_notes: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
