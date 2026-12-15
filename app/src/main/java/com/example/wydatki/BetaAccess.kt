@@ -234,14 +234,21 @@ internal fun checkBetaLatestRelease(
     allowSameVersion: Boolean = false,
     onResult: (BetaRelease?) -> Unit
 ) {
-    if (!isBetaBuild() || FirebaseAuth.getInstance().currentUser == null) {
+    val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+    if (!isBetaBuild() || auth?.currentUser == null) {
         onResult(null)
         return
     }
 
-    FirebaseStorage.getInstance().reference
-        .child(BETA_RELEASE_INFO_PATH)
-        .getBytes(16L * 1024L)
+    val releaseInfo = try {
+        FirebaseStorage.getInstance().reference.child(BETA_RELEASE_INFO_PATH)
+    } catch (error: Exception) {
+        Log.e("BETA_UPDATE", "Firebase Storage nie jest skonfigurowany.", error)
+        onResult(null)
+        return
+    }
+
+    releaseInfo.getBytes(16L * 1024L)
         .addOnSuccessListener { bytes ->
             try {
                 val json = JSONObject(String(bytes, Charsets.UTF_8))
@@ -272,7 +279,8 @@ internal fun checkBetaLatestRelease(
 }
 
 internal fun installBetaRelease(context: Context, release: BetaRelease) {
-    val user = FirebaseAuth.getInstance().currentUser
+    val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+    val user = auth?.currentUser
     if (user == null) {
         Toast.makeText(context, "Zaloguj się na konto testera.", Toast.LENGTH_LONG).show()
         return
@@ -295,8 +303,15 @@ internal fun installBetaRelease(context: Context, release: BetaRelease) {
         return
     }
 
-    FirebaseFirestore.getInstance()
-        .collection("betaTesters")
+    val firestore = try {
+        FirebaseFirestore.getInstance()
+    } catch (error: Exception) {
+        Log.e("BETA_UPDATE", "Firebase Firestore nie jest skonfigurowany.", error)
+        Toast.makeText(context, "Firebase nie jest skonfigurowany.", Toast.LENGTH_LONG).show()
+        return
+    }
+
+    firestore.collection("betaTesters")
         .document(user.uid)
         .get(Source.SERVER)
         .addOnSuccessListener { tester ->
@@ -318,9 +333,19 @@ internal fun installBetaRelease(context: Context, release: BetaRelease) {
             val apkFile = File(context.cacheDir, "updates/Wydatki-TEST-update.apk")
             apkFile.parentFile?.mkdirs()
 
-            FirebaseStorage.getInstance().reference
-                .child(BETA_APK_PATH)
-                .getFile(apkFile)
+            val apkReference = try {
+                FirebaseStorage.getInstance().reference.child(BETA_APK_PATH)
+            } catch (error: Exception) {
+                Log.e("BETA_UPDATE", "Firebase Storage nie jest skonfigurowany.", error)
+                Toast.makeText(
+                    context,
+                    "Firebase Storage nie jest skonfigurowany.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@addOnSuccessListener
+            }
+
+            apkReference.getFile(apkFile)
                 .addOnSuccessListener {
                     try {
                         val uri = FileProvider.getUriForFile(
