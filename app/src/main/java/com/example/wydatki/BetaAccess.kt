@@ -266,7 +266,7 @@ internal fun checkBetaLatestRelease(
             }
         }
         .addOnFailureListener { error ->
-            Log.i("BETA_UPDATE", "Brak aktualizacji TEST lub brak dostępu: \${error.message}")
+            Log.i("BETA_UPDATE", "Brak aktualizacji TEST lub brak dostępu: ${error.message}")
             onResult(null)
         }
 }
@@ -284,7 +284,7 @@ internal fun installBetaRelease(context: Context, release: BetaRelease) {
     ) {
         val settingsIntent = Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:\${context.packageName}")
+            Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(settingsIntent)
         Toast.makeText(
@@ -311,7 +311,7 @@ internal fun installBetaRelease(context: Context, release: BetaRelease) {
 
             Toast.makeText(
                 context,
-                "Pobieranie prywatnej wersji TEST \${release.versionName}…",
+                "Pobieranie prywatnej wersji TEST ${release.versionName}…",
                 Toast.LENGTH_LONG
             ).show()
 
@@ -325,7 +325,7 @@ internal fun installBetaRelease(context: Context, release: BetaRelease) {
                     try {
                         val uri = FileProvider.getUriForFile(
                             context,
-                            "\${context.packageName}.fileprovider",
+                            "${context.packageName}.fileprovider",
                             apkFile
                         )
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
