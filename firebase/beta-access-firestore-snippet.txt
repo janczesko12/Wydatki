@@ -1,0 +1,13 @@
+// Uprawnienia testera – dodaj do firestore.rules wewnątrz
+// match /databases/{database}/documents:
+//
+// match /betaTesters/{uid} {
+//   allow get: if request.auth != null && request.auth.uid == uid;
+//   allow list: if false;
+//   allow create, update, delete: if false;
+// }
+//
+// W Firebase Console utwórz dokument:
+// Collection: betaTesters
+// Document ID: UID użytkownika z Firebase Authentication
+// Field: active (boolean) = true
