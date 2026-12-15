@@ -12,8 +12,13 @@ android {
         applicationId = "com.example.wydatki"
         minSdk = 26
         targetSdk = 37
-        versionCode = 13
-        versionName = "1.0.13"
+        val githubRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 13
+        val buildChannel = System.getenv("APP_BUILD_CHANNEL") ?: "public"
+
+        // Numer TEST jest zawsze wyższy od dotychczasowej wersji publicznej,
+        // a kolejne uruchomienia workflow tworzą kolejne wersje aktualizacyjne.
+        versionCode = if (buildChannel == "test") 1000 + githubRunNumber else 13
+        versionName = if (buildChannel == "test") "TEST-$githubRunNumber" else "1.0.13"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -52,6 +57,7 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:34.16.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-storage")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
