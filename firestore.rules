@@ -5,5 +5,13 @@ service cloud.firestore {
     match /wydatki/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
+
+    // Tester może odczytać wyłącznie własny dokument dostępu.
+    // Nadawanie i odbieranie uprawnień odbywa się w Firebase Console / Admin SDK.
+    match /betaTesters/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
   }
 }
