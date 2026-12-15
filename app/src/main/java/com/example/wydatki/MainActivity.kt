@@ -1200,6 +1200,15 @@ fun SecurityScreen(store: AppStore, onUnlocked: () -> Unit) {
 
 @Composable
 fun WydatkiApp(store: AppStore) {
+    if (isBetaBuild()) {
+        BetaAccessGate { WydatkiMainApp(store) }
+    } else {
+        WydatkiMainApp(store)
+    }
+}
+
+@Composable
+private fun WydatkiMainApp(store: AppStore) {
     var isLocked by remember { mutableStateOf(store.securityPin != null) }
 
     if (isLocked) {
@@ -1221,6 +1230,7 @@ fun WydatkiApp(store: AppStore) {
     val scope = rememberCoroutineScope()
 
     var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var availableBetaRelease by remember { mutableStateOf<BetaRelease?>(null) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf(0) }
     var updateError by remember { mutableStateOf("") }
@@ -1229,29 +1239,50 @@ fun WydatkiApp(store: AppStore) {
     // Nie otwieramy strony GitHub w przeglądarce.
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            try {
-                val release = GithubUpdater.check(context)
-                if (release != null) {
-                    val backupJson = store.exportJson()
+        if (isBetaBuild()) {
+            // Prywatny kanał TEST sprawdza metadane i APK w Firebase Storage.
+            checkBetaLatestRelease { release ->
+                if (release != null && release.versionCode > BuildConfig.VERSION_CODE) {
+                    scope.launch {
+                        val backupJson = store.exportJson()
+                        savePreUpdateJsonBackup(context, backupJson, release.versionName)
+                        saveAutomaticJsonBackup(context, backupJson)
 
-                    // ZAWSZE wykonaj kopię przed pokazaniem aktualizacji.
-                    // Lokalna kopia jest niezależna od Firebase i powstaje nawet offline.
-                    savePreUpdateJsonBackup(context, backupJson, release.tag)
-                    saveAutomaticJsonBackup(context, backupJson)
+                        withContext(Dispatchers.IO) {
+                            FirebaseCloud.backupBeforeUpdate(store, backupJson)
+                        }
 
-                    // Jeżeli użytkownik jest zalogowany, dopisz pełną kopię także do Firestore.
-                    // Czekamy na zakończenie zapisu, zanim pokażemy ekran aktualizacji.
-                    withContext(Dispatchers.IO) {
-                        FirebaseCloud.backupBeforeUpdate(store, backupJson)
-                    }
-
-                    withContext(Dispatchers.Main) {
-                        availableRelease = release
-                        showUpdateNotification(context, release.tag)
+                        availableBetaRelease = release
+                        showUpdateNotification(context, release.versionName)
                     }
                 }
-            } catch (_: Exception) {}
+            }
+        } else {
+            // Kanał PUBLIC nadal korzysta z GitHub Releases.
+            withContext(Dispatchers.IO) {
+                try {
+                    val release = GithubUpdater.check(context)
+                    if (release != null) {
+                        val backupJson = store.exportJson()
+
+                        // ZAWSZE wykonaj kopię przed pokazaniem aktualizacji.
+                        // Lokalna kopia jest niezależna od Firebase i powstaje nawet offline.
+                        savePreUpdateJsonBackup(context, backupJson, release.tag)
+                        saveAutomaticJsonBackup(context, backupJson)
+
+                        // Jeżeli użytkownik jest zalogowany, dopisz pełną kopię także do Firestore.
+                        // Czekamy na zakończenie zapisu, zanim pokażemy ekran aktualizacji.
+                        withContext(Dispatchers.IO) {
+                            FirebaseCloud.backupBeforeUpdate(store, backupJson)
+                        }
+
+                        withContext(Dispatchers.Main) {
+                            availableRelease = release
+                            showUpdateNotification(context, release.tag)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -1357,6 +1388,37 @@ fun WydatkiApp(store: AppStore) {
                     enabled = !updateDownloading,
                     onClick = { availableRelease = null }
                 ) {
+                    Text("PÓŹNIEJ")
+                }
+            }
+        )
+    }
+
+    availableBetaRelease?.let { release ->
+        AlertDialog(
+            onDismissRequest = { availableBetaRelease = null },
+            title = { Text("🧪 Aktualizacja TEST") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Dostępna jest nowa prywatna wersja aplikacji Wydatki.")
+                    Text("Obecna: ${BuildConfig.VERSION_NAME}")
+                    Text(
+                        "Nowa: ${release.versionName}",
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text("APK jest pobierany z Firebase Storage po ponownym sprawdzeniu uprawnień testera.")
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    availableBetaRelease = null
+                    installBetaRelease(context, release)
+                }) {
+                    Text("POBIERZ I ZAINSTALUJ")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableBetaRelease = null }) {
                     Text("PÓŹNIEJ")
                 }
             }
@@ -2789,9 +2851,17 @@ fun SettingsScreen(store: AppStore, back: () -> Unit) {
             item {
                 Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(Color.White)) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("Aktualizacje", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "Sprawdzanie nowych wersji z GitHub Releases.",
+                            if (isBetaBuild()) "🧪 Kanał TEST" else "Aktualizacje",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (isBetaBuild()) {
+                                "Prywatne wersje testowe są pobierane z Firebase Storage."
+                            } else {
+                                "Sprawdzanie nowych wersji z GitHub Releases."
+                            },
                             fontSize = 12.sp,
                             color = Color.Gray
                         )
@@ -2799,31 +2869,55 @@ fun SettingsScreen(store: AppStore, back: () -> Unit) {
                         Button(enabled = !updateChecking, onClick = {
                             updateChecking = true
                             updateMessage = "Sprawdzanie…"
-                            scope.launch {
-                                val release = GithubUpdater.check(context)
-                                updateChecking = false
-                                if (release == null) {
-                                    updateMessage =
-                                        "Brak nowszej wersji lub nie skonfigurowano GitHub."
-                                } else {
-                                    val backupJson = store.exportJson()
-
-                                    // Ręczne wykrycie nowej wersji też uruchamia backup.
-                                    savePreUpdateJsonBackup(context, backupJson, release.tag)
-                                    saveAutomaticJsonBackup(context, backupJson)
-
-                                    scope.launch(Dispatchers.IO) {
-                                        FirebaseCloud.backupBeforeUpdate(store, backupJson)
+                            if (isBetaBuild()) {
+                                checkBetaLatestRelease(allowSameVersion = true) { betaRelease ->
+                                    updateChecking = false
+                                    if (betaRelease == null) {
+                                        updateMessage = "Brak dostępnej wersji TEST lub brak dostępu."
+                                    } else {
+                                        scope.launch {
+                                            val backupJson = store.exportJson()
+                                            savePreUpdateJsonBackup(context, backupJson, betaRelease.versionName)
+                                            saveAutomaticJsonBackup(context, backupJson)
+                                            withContext(Dispatchers.IO) {
+                                                FirebaseCloud.backupBeforeUpdate(store, backupJson)
+                                            }
+                                            updateMessage = "Pobieranie ${betaRelease.versionName} z Firebase…"
+                                            installBetaRelease(context, betaRelease)
+                                        }
                                     }
+                                }
+                            } else {
+                                scope.launch {
+                                    val release = GithubUpdater.check(context)
+                                    updateChecking = false
+                                    if (release == null) {
+                                        updateMessage =
+                                            "Brak nowszej wersji lub nie skonfigurowano GitHub."
+                                    } else {
+                                        val backupJson = store.exportJson()
 
-                                    updateMessage =
-                                        "Dostępna wersja ${release.tag}. Wykonano kopię zapasową."
+                                        // Ręczne wykrycie nowej wersji też uruchamia backup.
+                                        savePreUpdateJsonBackup(context, backupJson, release.tag)
+                                        saveAutomaticJsonBackup(context, backupJson)
+
+                                        scope.launch(Dispatchers.IO) {
+                                            FirebaseCloud.backupBeforeUpdate(store, backupJson)
+                                        }
+
+                                        updateMessage =
+                                            "Dostępna wersja ${release.tag}. Wykonano kopię zapasową."
+                                    }
                                 }
                             }
                         }) {
                             Icon(Icons.Default.AutoAwesome, null)
                             Spacer(Modifier.width(5.dp))
-                            Text(if (updateChecking) "SPRAWDZANIE…" else "SPRAWDŹ AKTUALIZACJĘ")
+                            Text(
+                                if (updateChecking) "SPRAWDZANIE…"
+                                else if (isBetaBuild()) "SPRAWDŹ AKTUALIZACJĘ TEST"
+                                else "SPRAWDŹ AKTUALIZACJĘ"
+                            )
                         }
                         if (updateMessage.isNotBlank()) Text(updateMessage, fontSize = 12.sp)
                     }
