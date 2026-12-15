@@ -30,3 +30,8 @@ Po usunięciu aplikacji:
 zainstaluj ponownie -> zaloguj się tym samym e-mailem i hasłem -> dane zostaną pobrane z Firestore.
 
 Dodatkowo można używać Eksportuj/Importuj JSON jako niezależnej kopii zapasowej.
+
+
+PRYWATNY KANAŁ TEST
+
+Dodatkowa konfiguracja kanału TEST, reguły betaTesters i Firebase Storage oraz wymagane sekrety GitHub są opisane w pliku BETA_CHANNEL_SETUP.md.
